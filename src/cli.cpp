@@ -118,19 +118,22 @@ int info(const QStringList &arguments) {
         QJsonArray storeys, classList;
         for (const IfcInfo::Storey &storey : model.storeys()) {
             QJsonObject object{{"name", storey.name}, {"elements", perStorey.value(storey.id)}};
-            if (storey.hasElevation)
+            if (storey.hasElevation) {
                 object.insert("elevation", storey.elevation);
+                object.insert("elevationUnit", model.lengthUnit());
+            }
             storeys.append(object);
         }
         for (const auto &entry : byCount)
             classList.append(QJsonObject{{"class", entry.first}, {"count", entry.second}});
         printJson(QJsonObject{{"file", QFileInfo(path).fileName()}, {"schema", model.schema()},
-                              {"elements", int(products.size())}, {"storeys", storeys}, {"classes", classList}});
+                              {"lengthUnit", model.lengthUnit()}, {"elements", int(products.size())},
+                              {"storeys", storeys}, {"classes", classList}});
         return 0;
     }
     QString text = QString("%1\n%2, %3 elements\n").arg(QFileInfo(path).fileName(), model.schema()).arg(products.size());
     if (!model.storeys().isEmpty()) {
-        text += "\nStoreys\n";
+        text += QString("\nStoreys (%1)\n").arg(model.lengthUnit());
         for (const IfcInfo::Storey &storey : model.storeys())
             text += QString("  %1  %2\n").arg(perStorey.value(storey.id), 6).arg(storey.name);
         if (perStorey.value(0))
@@ -160,6 +163,9 @@ int elements(const QStringList &arguments) {
     QJsonArray list;
     QString text;
     for (const IfcInfo::Product &product : model.products()) {
+        // The same volumes the viewer leaves out: openings, spaces, zones.
+        if (IfcInfo::excludedFromViewer(product.ifcClass))
+            continue;
         if (!wantedClass.isEmpty() && !product.ifcClass.startsWith(wantedClass, Qt::CaseInsensitive))
             continue;
         const QString storey = storeys.value(product.storey);

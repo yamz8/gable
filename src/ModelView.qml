@@ -143,7 +143,9 @@ Item {
         camera: camera
 
         environment: SceneEnvironment {
-            clearColor: theme.background
+            // A light theme's paper background swallows the near-white materials
+            // IFC files usually ship, so the viewport sits a step darker.
+            clearColor: theme.light ? Qt.darker(theme.background, 1.4) : theme.background
             backgroundMode: SceneEnvironment.Color
             antialiasingMode: SceneEnvironment.MSAA
             antialiasingQuality: SceneEnvironment.High
@@ -167,8 +169,9 @@ Item {
                     DirectionalLight {
                         eulerRotation.x: -12
                         eulerRotation.y: 18
-                        brightness: 0.75
-                        ambientColor: Qt.tint(Qt.rgba(0.22, 0.22, 0.24, 1), Qt.alpha(theme.foreground, 0.12))
+                        brightness: theme.light ? 1.05 : 0.75
+                        ambientColor: Qt.tint(theme.light ? Qt.rgba(0.45, 0.45, 0.47, 1) : Qt.rgba(0.22, 0.22, 0.24, 1),
+                                              Qt.alpha(theme.foreground, 0.12))
                     }
                 }
             }
@@ -208,28 +211,6 @@ Item {
             }
         }
 
-        // What X-ray mode sets aside: one faint, depth-less shell around the
-        // discipline it shows.
-        Model {
-            geometry: MeshGeometry {
-                id: ghosts
-                backend: root.source
-                ghosts: true
-            }
-            visible: ghosts.vertexCount > 0
-            materials: CustomMaterial {
-                property color baseColor: Qt.alpha(theme.foreground, 0.07)
-                property real sectionEnabled: root.sectionEnabled
-                property vector4d sectionPlane: root.sectionPlane
-                shadingMode: CustomMaterial.Shaded
-                cullMode: Material.NoCulling
-                depthDrawMode: Material.NeverDepthDraw
-                sourceBlend: CustomMaterial.SrcAlpha
-                destinationBlend: CustomMaterial.OneMinusSrcAlpha
-                fragmentShader: "qrc:/model.frag"
-            }
-        }
-
         Model {
             visible: root.source.selectedElement >= 0
             geometry: MeshGeometry {
@@ -263,6 +244,55 @@ Item {
                 lighting: PrincipledMaterial.NoLighting
                 cullMode: Material.NoCulling
                 depthDrawMode: Material.NeverDepthDraw
+            }
+        }
+    }
+
+    // X-ray's leftover, drawn without a depth test so the shell is visible
+    // around the solid discipline and not only where it happens to be nearer.
+    // A transparent View3D is the only way Qt Quick 3D turns the depth test off.
+    View3D {
+        anchors.fill: parent
+        camera: ghostCamera
+        visible: ghosts.vertexCount > 0
+
+        environment: SceneEnvironment {
+            backgroundMode: SceneEnvironment.Transparent
+            depthTestEnabled: false
+        }
+
+        Node {
+            position: root.target
+            eulerRotation.y: root.yaw
+            Node {
+                eulerRotation.x: root.pitch
+                PerspectiveCamera {
+                    id: ghostCamera
+                    z: root.distance
+                    fieldOfView: root.fieldOfView
+                    clipNear: Math.max(0.01, root.distance / 500)
+                    clipFar: root.distance + root.target.length() + root.sceneRadius * 2 + 100
+                }
+            }
+        }
+
+        Model {
+            geometry: MeshGeometry {
+                id: ghosts
+                backend: root.source
+                ghosts: true
+            }
+            visible: ghosts.vertexCount > 0
+            materials: CustomMaterial {
+                property color baseColor: Qt.alpha(theme.foreground, 0.12)
+                property real sectionEnabled: root.sectionEnabled
+                property vector4d sectionPlane: root.sectionPlane
+                shadingMode: CustomMaterial.Shaded
+                cullMode: Material.NoCulling
+                depthDrawMode: Material.NeverDepthDraw
+                sourceBlend: CustomMaterial.SrcAlpha
+                destinationBlend: CustomMaterial.OneMinusSrcAlpha
+                fragmentShader: "qrc:/model.frag"
             }
         }
     }

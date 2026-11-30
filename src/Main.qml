@@ -27,7 +27,9 @@ ApplicationWindow {
     readonly property bool hasModel: backend.elementCount > 0
     readonly property bool busy: backend.state === Backend.Loading
     // Typing in the search field mustn't orbit, quit, or cut the model.
-    readonly property bool typing: activeFocusItem !== null && activeFocusItem.hasOwnProperty("cursorPosition")
+    // Copying a property value is not typing: those fields are read-only, and
+    // Escape and the rest of the keys still have to work.
+    readonly property bool typing: elementsPanel.searchFocused
     readonly property bool keys: win.hasModel && !win.typing
 
     Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; enabled: !win.typing; onActivated: win.helpVisible = !win.helpVisible }
@@ -39,8 +41,8 @@ ApplicationWindow {
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: modelView.setView(90, -8) }
     Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: modelView.setView(180, -8) }
     Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: modelView.setView(0, -89.9) }
-    Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: modelView.orbit(-15, 0) }
-    Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: modelView.orbit(15, 0) }
+    Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; enabled: win.keys && !win.treeHasFocus; onActivated: modelView.orbit(-15, 0) }
+    Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; enabled: win.keys && !win.treeHasFocus; onActivated: modelView.orbit(15, 0) }
     Shortcut { sequence: "Up"; context: Qt.ApplicationShortcut; enabled: win.keys && !win.treeHasFocus; onActivated: modelView.orbit(0, -10) }
     Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: win.keys && !win.treeHasFocus; onActivated: modelView.orbit(0, 10) }
     Shortcut { sequences: ["+", "=", StandardKey.ZoomIn]; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: modelView.zoom(0.8) }
@@ -56,8 +58,8 @@ ApplicationWindow {
             elementsPanel.focusSearch()
         }
     }
-    Shortcut { sequence: "PgUp"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: backend.storeyLimit = backend.storeyLimit + 1 }
-    Shortcut { sequence: "PgDown"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: backend.storeyLimit = backend.storeyLimit - 1 }
+    Shortcut { sequence: "PgUp"; context: Qt.ApplicationShortcut; enabled: win.keys && !win.treeHasFocus; onActivated: backend.storeyLimit = backend.storeyLimit + 1 }
+    Shortcut { sequence: "PgDown"; context: Qt.ApplicationShortcut; enabled: win.keys && !win.treeHasFocus; onActivated: backend.storeyLimit = backend.storeyLimit - 1 }
     Shortcut { sequence: "X"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: backend.cycleXray() }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: win.keys; onActivated: backend.cycleSection() }
     Shortcut { sequence: "F"; context: Qt.ApplicationShortcut; enabled: win.keys && backend.sectionAxis !== Backend.NoSection; onActivated: backend.sectionFlipped = !backend.sectionFlipped }

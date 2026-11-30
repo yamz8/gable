@@ -56,14 +56,20 @@ signals:
     void progressChanged();
 
 private:
-    QString cacheKey(const QString &path, const QString &ifcConvert) const;
+    QString cacheKey(const QString &path, const QString &ifcConvert, const QByteArray &contentHash) const;
+    // SHA-1 of the file, so a same-size rewrite in the same second is not the old mesh.
+    static QByteArray contentHash(const QString &path);
     // `keep` holds the folder the OBJ is in until the worker is done with it.
     void readMesh(const QString &objPath, std::shared_ptr<QTemporaryDir> keep = {});
+    void beginConversion();
+    void useCachedMesh();
     void pruneCache();
     void setProgress(double progress);
     void conversionFinished(int exitCode, QProcess::ExitStatus status);
     void maybeFinish();
     void fail(const QString &message);
+    // Kills a conversion without waiting for it. Waiting would freeze the window.
+    void retireProcess();
 
     bool m_running = false;
     double m_progress = 0;
@@ -76,14 +82,19 @@ private:
     // it has finished so a half-written model is never taken for a cached one.
     std::shared_ptr<QTemporaryDir> m_work;
     QByteArray m_output;
+    QByteArray m_sourceHash;
+    QString m_ifcConvert;
     bool m_creatingGeometry = true;
-    QProcess m_process;
+    // Owned until it is retired. A killed conversion is detached so quitting
+    // does not wait for it, and so the next open can start at once.
+    QProcess *m_process = nullptr;
     template <typename T> struct Parsed {
         std::shared_ptr<T> value;
         QString error;
     };
     QFutureWatcher<Parsed<IfcInfo>> m_infoWatcher;
     QFutureWatcher<Parsed<Mesh>> m_meshWatcher;
+    QFutureWatcher<QByteArray> m_hashWatcher;
     bool m_infoDone = false;
     bool m_meshDone = false;
     // Bumped per start(), so a late result from a cancelled load is ignored.

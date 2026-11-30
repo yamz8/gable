@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 quick3d svg dbus concurrent
+QT += core gui qml quick quickcontrols2 quick3d svg dbus concurrent network
 
 CONFIG += c++17 release
 TARGET = gable

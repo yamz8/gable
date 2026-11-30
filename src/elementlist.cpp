@@ -70,6 +70,12 @@ int ElementList::rowOf(int element) const {
     return -1;
 }
 
+int ElementList::elementAt(int row) const {
+    if (row < 0 || row >= m_rows.size())
+        return -1;
+    return m_items.at(m_rows.at(row)).element;
+}
+
 int ElementList::rowCount(const QModelIndex &parent) const {
     return parent.isValid() ? 0 : int(m_rows.size());
 }

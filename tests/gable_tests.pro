@@ -1,9 +1,10 @@
-QT += core gui quick quickcontrols2 quick3d testlib dbus concurrent
+QT += core gui quick quickcontrols2 testlib dbus concurrent network
 CONFIG += c++17 testcase
 TARGET = gable_tests
 TEMPLATE = app
 
 INCLUDEPATH += ../src
+DEFINES += GABLE_SRC=\\\"$$clean_path($$PWD/../src)\\\"
 
 HEADERS += \
     ../src/backend.h \

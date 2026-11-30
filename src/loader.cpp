@@ -13,26 +13,7 @@
 Loader::Loader(const QString &cacheDirectory, QObject *parent)
     : QObject(parent),
       m_cacheDirectory(!cacheDirectory.isEmpty() ? cacheDirectory
-                       : QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/gable/models") {
-    m_process.setProcessChannelMode(QProcess::MergedChannels);
-    connect(&m_process, &QProcess::readyRead, this, [this] {
-        const QByteArray chunk = m_process.readAll();
-        // Keep the tail for the error message; the bar redraws in place.
-        m_output = (m_output + chunk).right(64 * 1024);
-        if (chunk.contains("Writing geometry") || chunk.contains("writing geometry"))
-            m_creatingGeometry = false;
-        const double bar = parseProgress(chunk);
-        // Creating the geometry is nearly all the work; writing it out is the
-        // last stretch.
-        if (bar >= 0)
-            setProgress(m_creatingGeometry ? bar * 0.85 : 0.85 + bar * 0.1);
-    });
-    connect(&m_process, &QProcess::finished, this, &Loader::conversionFinished);
-    connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && m_running)
-            fail(tr("IfcConvert could not be started: %1").arg(m_process.errorString()));
-    });
-}
+                       : QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/gable/models") {}
 
 Loader::~Loader() {
     cancel();
@@ -85,16 +66,27 @@ double Loader::parseProgress(const QByteArray &output) {
     return qBound(0.0, double(bar.count('#')) / 50.0, 1.0);
 }
 
-QString Loader::cacheKey(const QString &path, const QString &ifcConvert) const {
+QByteArray Loader::contentHash(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    if (!hash.addData(&file))
+        return {};
+    return hash.result().toHex();
+}
+
+QString Loader::cacheKey(const QString &path, const QString &ifcConvert, const QByteArray &contentHash) const {
     // A different file, a changed file, or a different IfcConvert each make
-    // a new entry; the arguments' version keeps old entries from being used
-    // after a change to how models are converted.
+    // a new entry. Size and time alone miss a rewrite that lands in the same
+    // second with the same length, so the file's own bytes are in the key.
+    // The arguments' version keeps old entries from being used after a change
+    // to how models are converted.
     const QFileInfo model(path), tool(ifcConvert);
     QCryptographicHash hash(QCryptographicHash::Sha1);
-    hash.addData(QByteArrayLiteral("gable-obj-1\n"));
+    hash.addData(QByteArrayLiteral("gable-obj-2\n"));
     hash.addData(model.absoluteFilePath().toUtf8());
-    hash.addData(QByteArray::number(model.size()));
-    hash.addData(QByteArray::number(model.lastModified().toMSecsSinceEpoch()));
+    hash.addData(contentHash);
     hash.addData(tool.canonicalFilePath().toUtf8());
     hash.addData(QByteArray::number(tool.lastModified().toMSecsSinceEpoch()));
     hash.addData(convertArguments(QString(), QString()).join(' ').toUtf8());
@@ -139,12 +131,13 @@ void Loader::start(const QString &path) {
     m_path = path;
     m_infoDone = m_meshDone = false;
     m_output.clear();
+    m_sourceHash.clear();
     m_creatingGeometry = true;
     m_progress = 0;
     emit progressChanged();
 
-    const QString ifcConvert = findIfcConvert();
-    if (ifcConvert.isEmpty()) {
+    m_ifcConvert = findIfcConvert();
+    if (m_ifcConvert.isEmpty()) {
         fail(tr("Gable needs IfcConvert from IfcOpenShell to read IFC geometry, and it isn't installed. "
                 "Reinstall Gable, or point GABLE_IFCCONVERT at an IfcConvert binary."));
         return;
@@ -163,18 +156,37 @@ void Loader::start(const QString &path) {
         return parsed;
     }));
 
-    m_cacheEntry = QDir(m_cacheDirectory).filePath(cacheKey(path, ifcConvert));
-    const QString cached = m_cacheEntry + "/model.obj";
-    if (QFileInfo::exists(cached)) {
-        // Touched, so the cache keeps what's opened most recently.
-        QFile touch(cached);
-        if (touch.open(QIODevice::ReadWrite))
-            touch.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
-        setProgress(0.95);
-        readMesh(cached);
-        return;
-    }
+    // The cache key includes the file's bytes. Hashing is the wait on a
+    // reopen, and it stays off the window's thread.
+    m_hashWatcher.disconnect(this);
+    connect(&m_hashWatcher, &QFutureWatcher<QByteArray>::finished, this, [this, generation, path] {
+        if (generation != m_generation)
+            return;
+        m_sourceHash = m_hashWatcher.result();
+        if (m_sourceHash.isEmpty()) {
+            fail(tr("%1 can't be read.").arg(QFileInfo(path).fileName()));
+            return;
+        }
+        m_cacheEntry = QDir(m_cacheDirectory).filePath(cacheKey(path, m_ifcConvert, m_sourceHash));
+        if (QFileInfo::exists(m_cacheEntry + "/model.obj"))
+            useCachedMesh();
+        else
+            beginConversion();
+    });
+    m_hashWatcher.setFuture(QtConcurrent::run([path] { return contentHash(path); }));
+}
 
+void Loader::useCachedMesh() {
+    const QString cached = m_cacheEntry + "/model.obj";
+    // Touched, so the cache keeps what's opened most recently.
+    QFile touch(cached);
+    if (touch.open(QIODevice::ReadWrite))
+        touch.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+    setProgress(0.95);
+    readMesh(cached);
+}
+
+void Loader::beginConversion() {
     // The OBJ lands in the cache, never beside the user's file.
     if (!QDir().mkpath(m_cacheDirectory)) {
         fail(tr("Could not create the cache folder %1.").arg(m_cacheDirectory));
@@ -185,8 +197,30 @@ void Loader::start(const QString &path) {
         fail(tr("Could not create a folder to convert the model in: %1").arg(m_work->errorString()));
         return;
     }
-    m_process.setWorkingDirectory(m_work->path());
-    m_process.start(ifcConvert, convertArguments(path, m_work->filePath("model.obj")));
+    m_process = new QProcess(this);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+    connect(m_process, &QProcess::readyRead, this, [this] {
+        if (!m_process)
+            return;
+        const QByteArray chunk = m_process->readAll();
+        // Keep the tail for the error message; the bar redraws in place, and a
+        // bar split across reads still has to count.
+        m_output = (m_output + chunk).right(64 * 1024);
+        if (m_output.contains("Writing geometry") || m_output.contains("writing geometry"))
+            m_creatingGeometry = false;
+        const double bar = parseProgress(m_output);
+        // Creating the geometry is nearly all the work; writing it out is the
+        // last stretch.
+        if (bar >= 0)
+            setProgress(m_creatingGeometry ? bar * 0.85 : 0.85 + bar * 0.1);
+    });
+    connect(m_process, &QProcess::finished, this, &Loader::conversionFinished);
+    connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && m_running && sender() == m_process)
+            fail(tr("IfcConvert could not be started: %1").arg(m_process->errorString()));
+    });
+    m_process->setWorkingDirectory(m_work->path());
+    m_process->start(m_ifcConvert, convertArguments(m_path, m_work->filePath("model.obj")));
 }
 
 void Loader::readMesh(const QString &objPath, std::shared_ptr<QTemporaryDir> keep) {
@@ -207,9 +241,9 @@ void Loader::readMesh(const QString &objPath, std::shared_ptr<QTemporaryDir> kee
 }
 
 void Loader::conversionFinished(int exitCode, QProcess::ExitStatus status) {
-    if (!m_running)
+    if (!m_running || sender() != m_process)
         return;
-    m_output = (m_output + m_process.readAll()).right(64 * 1024);
+    m_output = (m_output + m_process->readAll()).right(64 * 1024);
     const QString output = QString::fromUtf8(m_output);
     if (status != QProcess::NormalExit) {
         fail(tr("IfcConvert stopped unexpectedly while reading %1.").arg(QFileInfo(m_path).fileName()));
@@ -269,13 +303,31 @@ void Loader::maybeFinish() {
     emit finished(result);
 }
 
+void Loader::retireProcess() {
+    if (!m_process)
+        return;
+    QProcess *old = m_process;
+    m_process = nullptr;
+    old->disconnect(this);
+    if (old->state() == QProcess::NotRunning) {
+        old->deleteLater();
+        return;
+    }
+    // Detach so destroying the loader does not wait for IfcConvert, and so
+    // the next open can start a new process at once.
+    old->setParent(nullptr);
+    connect(old, &QProcess::finished, old, [old] { old->deleteLater(); });
+    connect(old, &QProcess::errorOccurred, old, [old](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            old->deleteLater();
+    });
+    old->kill();
+}
+
 void Loader::fail(const QString &message) {
     m_running = false;
     ++m_generation;
-    if (m_process.state() != QProcess::NotRunning) {
-        m_process.kill();
-        m_process.waitForFinished(2000);
-    }
+    retireProcess();
     m_work.reset();
     emit failed(message);
 }
@@ -283,15 +335,13 @@ void Loader::fail(const QString &message) {
 void Loader::cancel() {
     ++m_generation;
     m_running = false;
-    if (m_process.state() != QProcess::NotRunning) {
-        m_process.kill();
-        m_process.waitForFinished(2000);
-    }
+    retireProcess();
     // Workers still reading carry on in the background rather than holding
     // up the window: they share nothing with the loader, the mesh worker
     // keeps its own hold on the work folder, and the generation check drops
     // what they find.
     m_infoWatcher.disconnect(this);
     m_meshWatcher.disconnect(this);
+    m_hashWatcher.disconnect(this);
     m_work.reset();
 }

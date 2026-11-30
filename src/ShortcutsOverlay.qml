@@ -47,39 +47,60 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, column.implicitWidth + 56)
+        width: Math.min(parent.width - 48, 920)
         height: Math.min(parent.height - 48, column.implicitHeight + 48)
         color: "#16161a"
         radius: theme.radius
         border.color: Qt.rgba(1, 1, 1, 0.08)
+        clip: true
 
-        ColumnLayout {
-            id: column
-            anchors.centerIn: parent
-            spacing: 14
+        // Clicks on the list must not fall through to the scrim and close it.
+        MouseArea { anchors.fill: parent }
 
-            Label {
-                text: qsTr("Shortcuts")
-                font.pixelSize: 18
-                font.weight: Font.DemiBold
-            }
+        Flickable {
+            id: scroller
+            anchors.fill: parent
+            anchors.margins: 20
+            contentWidth: width
+            contentHeight: column.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: scroller.contentHeight > scroller.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
 
-            // Two pairs of key and action a row on a wide window, so the list
-            // fits a laptop screen's height.
-            GridLayout {
-                columns: overlay.width > 1000 ? 4 : 2
-                columnSpacing: 28
-                rowSpacing: 8
+            ColumnLayout {
+                id: column
+                width: scroller.width
+                spacing: 14
 
-                Repeater {
-                    model: overlay.shortcuts.length * 2
-                    delegate: Label {
-                        required property int index
-                        readonly property var entry: overlay.shortcuts[Math.floor(index / 2)]
-                        text: index % 2 === 0 ? entry[0] : entry[1]
-                        color: index % 2 === 0 ? theme.accent : Qt.rgba(1, 1, 1, 0.85)
-                        font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
-                        font.pixelSize: 13
+                Label {
+                    text: qsTr("Shortcuts")
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                }
+
+                // Two pairs of key and action a row on a wide window. A tiled
+                // window is often shorter than the list, so the rest scrolls,
+                // and a long translation wraps instead of leaving the box.
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: overlay.width > 1000 ? 4 : 2
+                    columnSpacing: 28
+                    rowSpacing: 8
+
+                    Repeater {
+                        model: overlay.shortcuts.length * 2
+                        delegate: Label {
+                            required property int index
+                            readonly property var entry: overlay.shortcuts[Math.floor(index / 2)]
+                            readonly property bool action: index % 2 === 1
+                            Layout.fillWidth: action
+                            Layout.maximumWidth: action ? Math.max(80, scroller.width / (overlay.width > 1000 ? 2 : 1) - 140) : implicitWidth
+                            text: action ? entry[1] : entry[0]
+                            color: action ? Qt.rgba(1, 1, 1, 0.85) : theme.accent
+                            font.family: action ? Qt.application.font.family : "monospace"
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
             }

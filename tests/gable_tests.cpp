@@ -4,6 +4,9 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -88,6 +91,59 @@ QByteArray cubeObj(const QString &mtl) {
 }
 
 const QByteArray cubeMtl = "newmtl grey\nKd 0.5 0.5 0.5\nnewmtl red\nKd 1 0 0\nd 0.25\n";
+
+// The strings qsTr() and tr() translate, so en.json can be checked against them.
+QStringList translatedStrings() {
+    QStringList strings;
+    const QDir dir(QStringLiteral(GABLE_SRC));
+    for (const QString &name : dir.entryList({QStringLiteral("*.qml"), QStringLiteral("*.cpp")}, QDir::Files, QDir::Name)) {
+        QFile file(dir.filePath(name));
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QString text = QString::fromUtf8(file.readAll());
+        static const QRegularExpression call(QStringLiteral(R"((?<![A-Za-z0-9_])(?:qsTr|tr)\(\s*)"));
+        for (auto match = call.globalMatch(text); match.hasNext(); ) {
+            const auto found = match.next();
+            int j = found.capturedEnd();
+            QString accumulated;
+            bool any = false;
+            while (j < text.size()) {
+                while (j < text.size() && text.at(j).isSpace())
+                    ++j;
+                if (j >= text.size() || text.at(j) != QLatin1Char('"'))
+                    break;
+                ++j;
+                QString literal;
+                while (j < text.size()) {
+                    const QChar c = text.at(j);
+                    if (c == QLatin1Char('\\')) {
+                        if (++j >= text.size())
+                            break;
+                        const QChar esc = text.at(j++);
+                        literal += esc == QLatin1Char('n') ? QLatin1Char('\n')
+                                  : esc == QLatin1Char('t') ? QLatin1Char('\t')
+                                  : esc == QLatin1Char('r') ? QLatin1Char('\r')
+                                                            : esc;
+                        continue;
+                    }
+                    if (c == QLatin1Char('"')) {
+                        ++j;
+                        break;
+                    }
+                    literal += c;
+                    ++j;
+                }
+                accumulated += literal;
+                any = true;
+            }
+            if (any)
+                strings.append(accumulated);
+        }
+    }
+    strings.removeDuplicates();
+    strings.sort();
+    return strings;
+}
 
 void write(const QString &path, const QByteArray &contents) {
     QFile file(path);
@@ -183,16 +239,33 @@ private slots:
     }
 
     void themeFollowsHyprlandRounding() {
-        QTemporaryDir dir;
-        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl");
+        // Rounding is asked on start and again when Hyprland says the config
+        // reloaded, not on a timer.
+        QTemporaryDir dir, hypr;
+        const QString response = hypr.filePath("response.json"), command = hypr.filePath("hyprctl");
         write(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n");
         QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        write(response, "{\"int\":0}");
+        write(response, "{\"int\":4}");
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
 
-        Theme theme(dir.path(), nullptr, command);
-        QCOMPARE(theme.radius(), 0);
-        write(response, "{\"int\":6}");
-        QTRY_COMPARE(theme.radius(), 6);
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(theme.radius(), 4);
+        // The first reply can ask once more; let that finish while the file still says 4.
+        QTest::qWait(200);
+
+        write(response, "{\"int\":10}");
+        QTest::qWait(300);
+        QCOMPARE(theme.radius(), 4);
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(theme.radius(), 4);
+        hyprland->write("oaded>>\n");
+        hyprland->flush();
+        QTRY_COMPARE(theme.radius(), 10);
     }
 
     void translatorFallsBackToEnglish() {
@@ -240,13 +313,38 @@ private slots:
             const QJsonObject object = QJsonDocument::fromJson(file.readAll(), &error).object();
             QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(name + ": " + error.errorString()));
             for (auto it = object.begin(); it != object.end(); ++it) {
-                if (!it.value().isString())
+                if (it.value().isObject()) {
+                    QVERIFY2(it.value().toObject().contains("other"), qPrintable(name + ": " + it.key()));
+                    continue;
+                }
+                if (!it.value().isString() || it.value().toString().isEmpty())
                     continue;
                 for (const QString &placeholder : {QString("%1"), QString("%2")})
                     if (it.key().contains(placeholder))
                         QVERIFY2(it.value().toString().contains(placeholder),
                                  qPrintable(name + ": " + it.key()));
             }
+        }
+
+        QFile english(":/i18n/en.json");
+        QVERIFY(english.open(QIODevice::ReadOnly));
+        const QJsonObject en = QJsonDocument::fromJson(english.readAll()).object();
+        const QStringList sources = translatedStrings();
+        QStringList listed;
+        for (auto it = en.begin(); it != en.end(); ++it)
+            listed.append(it.key());
+        listed.sort();
+        QCOMPARE(listed, sources);
+        for (const QString &name : catalogs) {
+            if (name == "en.json")
+                continue;
+            QFile file(":/i18n/" + name);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+            for (const QString &key : sources)
+                QVERIFY2(object.contains(key), qPrintable(name + " is missing " + key));
+            for (auto it = object.begin(); it != object.end(); ++it)
+                QVERIFY2(en.contains(it.key()), qPrintable(name + " has an extra " + it.key()));
         }
     }
 
@@ -291,6 +389,20 @@ private slots:
         QCOMPARE(file.idForGlobalId("3vB2YO$MX4xv5uCqZZG05x"), 11);
         QCOMPARE(file.instancesOf("IFCSIUNIT").size(), 3);
         QVERIFY(!file.parse("not a step file"));
+    }
+
+    void stepIndexesGlobalIdsPastWhitespaceAndComments() {
+        auto withWall = [](const char *wall) {
+            return QByteArray("ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n") + wall
+                + "\nENDSEC;\nEND-ISO-10303-21;\n";
+        };
+        Step::File spaced, wrapped, commented;
+        QVERIFY(spaced.parse(withWall("#11=IFCWALL( '3vB2YO$MX4xv5uCqZZG05x',$,'Party wall',$,$,$,$,$);")));
+        QVERIFY(wrapped.parse(withWall("#11=IFCWALL(\n'3vB2YO$MX4xv5uCqZZG05x',$,'Party wall',$,$,$,$,$);")));
+        QVERIFY(commented.parse(withWall("#11=IFCWALL('3vB2YO$MX4xv5uCqZZG05x',/* note ) */$,'Named',$,$,$,$,$);")));
+        QCOMPARE(spaced.idForGlobalId("3vB2YO$MX4xv5uCqZZG05x"), 11);
+        QCOMPARE(wrapped.idForGlobalId("3vB2YO$MX4xv5uCqZZG05x"), 11);
+        QCOMPARE(commented.arguments(11).value(2).string(), QString("Named"));
     }
 
     void ifcInfoDescribesAnElement() {
@@ -392,6 +504,9 @@ END-ISO-10303-21;
         QCOMPARE(IfcInfo::disciplinesOfClass("IfcWallStandardCase", 1), int(IfcInfo::Structure));
         QCOMPARE(IfcInfo::disciplinesOfClass("IfcWall", 0), int(IfcInfo::Architecture));
         QCOMPARE(IfcInfo::disciplinesOfClass("IfcSlab"), IfcInfo::Structure | IfcInfo::Architecture);
+        QVERIFY(IfcInfo::excludedFromViewer("IfcOpeningElement"));
+        QVERIFY(IfcInfo::excludedFromViewer("IfcSpace"));
+        QVERIFY(!IfcInfo::excludedFromViewer("IfcWall"));
 
         // The wall's type says it carries load.
         QByteArray loadBearing = sampleIfc;
@@ -400,6 +515,36 @@ END-ISO-10303-21;
         IfcInfo info;
         QVERIFY(info.parse(loadBearing));
         QCOMPARE(info.disciplines("3vB2YO$MX4xv5uCqZZG05x"), int(IfcInfo::Structure));
+
+        // The type's property set is attached only by the relationship, and one
+        // of its properties is unset. The set still shows; the empty row does not.
+        const QByteArray viaRelationship =
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n"
+            "#11=IFCWALL('3vB2YO$MX4xv5uCqZZG05x',$,'Party wall',$,$,$,#60,'W-01',.SOLIDWALL.);\n"
+            "#20=IFCWALLTYPE('0tB4bfd1z0Q8Y2kBVXz0Ab',$,'Brick 240',$,$,$,$,$,$,.SOLIDWALL.);\n"
+            "#21=IFCRELDEFINESBYTYPE('2rZ2Ng0rT4Hu7B0vUE3qkP',$,$,$,(#11),#20);\n"
+            "#30=IFCPROPERTYSET('1zyXNNdqf3wfSzlDa4D8qB',$,'Pset_WallCommon',$,(#31,#32));\n"
+            "#31=IFCPROPERTYSINGLEVALUE('LoadBearing',$,IFCBOOLEAN(.T.),$);\n"
+            "#32=IFCPROPERTYSINGLEVALUE('Combustible',$,$,$);\n"
+            "#33=IFCRELDEFINESBYPROPERTIES('0eU9HsX0D2zf4Dp1M4V4Xa',$,$,$,(#20),#30);\n"
+            "#40=IFCBUILDINGELEMENTPROXY('0ProxyNamedLikeADuct00',$,'M_Duct_Fitting',$,'duct',$,#60,$,.NOTDEFINED.);\n"
+            "#60=IFCPRODUCTDEFINITIONSHAPE($,$,());\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n";
+        IfcInfo related;
+        QVERIFY(related.parse(viaRelationship));
+        const IfcInfo::Details details = related.describe("3vB2YO$MX4xv5uCqZZG05x");
+        QStringList titles;
+        bool sawEmpty = false;
+        for (const IfcInfo::Section &section : details.sections) {
+            titles.append(section.title);
+            for (const IfcInfo::Row &row : section.rows)
+                if (row.value == QString::fromUtf8("—"))
+                    sawEmpty = true;
+        }
+        QCOMPARE(titles, QStringList{"Pset_WallCommon (type)"});
+        QVERIFY(!sawEmpty);
+        QCOMPARE(related.disciplines("3vB2YO$MX4xv5uCqZZG05x"), int(IfcInfo::Structure));
+        QCOMPARE(related.disciplines("0ProxyNamedLikeADuct00"), int(IfcInfo::Services));
     }
 
     void ifcInfoFallsBackToMeasuredQuantities() {
@@ -720,6 +865,36 @@ END-ISO-10303-21;
         QCOMPARE(elements->rowOf(wall), -1);
         elements->setFilter("nothing like it");
         QCOMPARE(elements->rowCount(), 0);
+        QCOMPARE(elements->elementAt(0), -1);
+        elements->setFilter(QString());
+        QCOMPARE(elements->elementAt(0), elements->data(elements->index(0), ElementList::ElementRole).toInt());
+    }
+
+    void loaderReconvertsWhenTheBytesChange() {
+        // Same path, same size, same timestamp: the old mesh must not come back.
+        QTemporaryDir dir;
+        const QString model = dir.filePath("wall.ifc");
+        write(model, sampleIfc);
+        qputenv("GABLE_IFCCONVERT", writeFakeIfcConvert(dir).toUtf8());
+        Loader loader(dir.filePath("cache"));
+        QSignalSpy finished(&loader, &Loader::finished);
+        loader.start(model);
+        QTRY_COMPARE(finished.count(), 1);
+        const QDateTime stamped = QFileInfo(model).lastModified();
+        QByteArray rewritten = sampleIfc;
+        rewritten.replace("Party wall", "Party walx"); // same length
+        write(model, rewritten);
+        QFile touch(model);
+        QVERIFY(touch.open(QIODevice::ReadWrite));
+        QVERIFY(touch.setFileTime(stamped, QFileDevice::FileModificationTime));
+        touch.close();
+        QCOMPARE(QFileInfo(model).size(), qint64(sampleIfc.size()));
+        loader.start(model);
+        QTRY_COMPARE(finished.count(), 2);
+        QFile runs(dir.filePath("runs"));
+        QVERIFY(runs.open(QIODevice::ReadOnly));
+        QCOMPARE(runs.readAll().count('\n'), 2);
+        qunsetenv("GABLE_IFCCONVERT");
     }
 
     void backendKeepsLoadingThroughAFailedOpen() {
@@ -794,6 +969,8 @@ END-ISO-10303-21;
         QCOMPARE(summary.value("schema").toString(), QString("IFC4"));
         QCOMPARE(summary.value("elements").toInt(), 2);
         QCOMPARE(summary.value("storeys").toArray().at(1).toObject().value("name").toString(), QString("First floor"));
+        QCOMPARE(summary.value("lengthUnit").toString(), QString("mm"));
+        QCOMPARE(summary.value("storeys").toArray().at(0).toObject().value("elevationUnit").toString(), QString("mm"));
 
         Captured walls = capture({"elements", model, "--class", "IfcWall", "--json"});
         const QJsonArray list = QJsonDocument::fromJson(walls.out.toUtf8()).array();
