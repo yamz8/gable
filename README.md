@@ -71,7 +71,7 @@ agents. Each command takes `--json`, exits 0 or 1, and never changes the file.
 
 ```sh
 gable info model.ifc                      # schema, storeys, element counts by class
-gable elements model.ifc --class IfcDoor  # GlobalId, class, name, and storey of each
+gable elements model.ifc --class IfcDoor  # GlobalId, class, name, and storey; not openings or spaces
 gable properties model.ifc 2R6F$WfUj7CApH6kaihZst
 gable skill install                       # teach Claude Code and other agents to use these
 gable open model.ifc                      # the viewer (gable model.ifc works too)
@@ -92,8 +92,8 @@ IFC2x3 files, which is most of what's out there.) When a file carries no area
 or volume for an element, Gable measures them from its geometry and says so.
 
 Triangulating is most of the wait on a real building, so the converted
-geometry is kept in `~/.cache/gable/models`, keyed by the file's path,
-size, and time, for the twelve most recently opened models and up to 2 GB.
+geometry is kept in `~/.cache/gable/models`, keyed by the file's path
+and contents, for the twelve most recently opened models and up to 2 GB.
 Your `.ifc` files are only ever read. On four cores:
 
 | Model | Size | Elements | First open | Again |

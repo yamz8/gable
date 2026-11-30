@@ -266,6 +266,17 @@ QVector<IfcInfo::Storey> IfcInfo::storeys() const {
     return result;
 }
 
+QVector<qint64> IfcInfo::definitionsOf(qint64 id) const {
+    QVector<qint64> definitions = m_definitions.value(id);
+    // A type's own HasPropertySets, and an occurrence never has that attribute
+    // in the same place, so a non-type simply contributes nothing here.
+    for (const qint64 definition : refsAt(m_file.arguments(id), 5))
+        if (m_file.type(definition) == "IFCPROPERTYSET" || m_file.type(definition) == "IFCELEMENTQUANTITY")
+            if (!definitions.contains(definition))
+                definitions.append(definition);
+    return definitions;
+}
+
 int IfcInfo::loadBearing(qint64 id) const {
     auto find = [this](const QVector<qint64> &definitions) {
         for (const qint64 definition : definitions) {
@@ -291,7 +302,7 @@ int IfcInfo::loadBearing(qint64 id) const {
     if (own >= 0)
         return own;
     const qint64 type = m_typeOf.value(id, 0);
-    return type ? find(refsAt(m_file.arguments(type), 5)) : -1;
+    return type ? find(definitionsOf(type)) : -1;
 }
 
 int IfcInfo::disciplinesOfClass(const QString &ifcClass, int loadBearing) {
@@ -323,11 +334,49 @@ int IfcInfo::disciplinesOfClass(const QString &ifcClass, int loadBearing) {
     return Architecture;
 }
 
+bool IfcInfo::excludedFromViewer(const QString &ifcClass) {
+    return ifcClass.startsWith(QLatin1String("IfcOpening")) || ifcClass == QLatin1String("IfcSpace")
+        || ifcClass.startsWith(QLatin1String("IfcSpatialZone"));
+}
+
+namespace {
+// A proxy carries no class of its own. Exporters still put the real thing in
+// the name or the object type ("M_Duct_Fitting", "Concrete column"), which is
+// enough to keep X-ray from hiding every service in the building.
+int disciplineFromHint(const QString &hint) {
+    const QString text = hint.toLower();
+    static const QStringList services = {
+        "duct", "pipe", "cable", "conduit", "sprinkler", "diffuser", "terminal", "valve", "pump", "fan",
+        "boiler", "chiller", "damper", "air terminal", "sanitary", "lighting", "luminaire", "socket",
+        "switch", "sensor", "detector", "radiator", "heater",
+    };
+    static const QStringList structure = {
+        "beam", "column", "footing", "pile", "rebar", "reinforc", "tendon", "slab", "foundation",
+    };
+    for (const QString &word : services)
+        if (text.contains(word))
+            return IfcInfo::Services;
+    for (const QString &word : structure)
+        if (text.contains(word))
+            return IfcInfo::Structure;
+    return -1;
+}
+}
+
 int IfcInfo::disciplines(const QString &globalId) const {
     const qint64 id = m_file.idForGlobalId(globalId);
     if (!id)
         return Architecture;
-    return disciplinesOfClass(prettyClassName(m_file.type(id)), loadBearing(id));
+    const QString ifcClass = prettyClassName(m_file.type(id));
+    if (ifcClass == QLatin1String("IfcBuildingElementProxy") || ifcClass == QLatin1String("IfcProxy")
+        || ifcClass == QLatin1String("IfcBuildingElementPart")) {
+        const auto args = m_file.arguments(id);
+        const int hinted = disciplineFromHint(attribute(args, 2) + QLatin1Char(' ') + attribute(args, 4) + QLatin1Char(' ')
+                                               + attribute(args, 8));
+        if (hinted >= 0)
+            return hinted;
+    }
+    return disciplinesOfClass(ifcClass, loadBearing(id));
 }
 
 qint64 IfcInfo::storeyOf(qint64 id) const {
@@ -471,8 +520,12 @@ QVector<IfcInfo::Section> IfcInfo::propertySets(qint64 definition) const {
         return {};
     }
     // Exporters write many properties with nothing in them; they say nothing.
+    // A missing value is an em dash, not an empty string, and that says nothing either.
     section.rows.erase(std::remove_if(section.rows.begin(), section.rows.end(),
-                                      [](const Row &row) { return row.value.trimmed().isEmpty(); }),
+                                      [](const Row &row) {
+                                          const QString value = row.value.trimmed();
+                                          return value.isEmpty() || value == QStringLiteral("—");
+                                      }),
                        section.rows.end());
     if (section.rows.isEmpty())
         return {};
@@ -563,7 +616,9 @@ IfcInfo::Details IfcInfo::describe(const QString &globalId, const Measured &meas
     for (const qint64 definition : m_definitions.value(id))
         instanceSets += propertySets(definition);
     if (typeId) {
-        for (const qint64 definition : refsAt(m_file.arguments(typeId), 5))
+        // HasPropertySets, or IfcRelDefinesByProperties pointing at the type:
+        // IFC4 files use either, and some use only the relationship.
+        for (const qint64 definition : definitionsOf(typeId))
             for (Section section : propertySets(definition)) {
                 section.title = tr("%1 (type)").arg(section.title);
                 typeSets += section;

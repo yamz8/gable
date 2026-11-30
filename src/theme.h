@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFileSystemWatcher>
+#include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
@@ -17,7 +18,9 @@ class Theme : public QObject {
     Q_PROPERTY(bool light READ light NOTIFY changed)
 
 public:
-    explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {});
+    // Tests pass a temp directory, a fake hyprctl, and their own event socket.
+    explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {},
+                   const QString &hyprlandEvents = {});
     ~Theme() override;
 
     QString accent() const { return m_accent; }
@@ -47,6 +50,9 @@ private:
     QTimer m_debounce;
     QString m_hyprctl;
     int m_radius = 0;
+    bool m_roundingAgain = false;
     QProcess m_roundingProcess;
-    QTimer m_roundingPoll, m_roundingTimeout;
+    QTimer m_roundingTimeout;
+    QLocalSocket m_events;
+    QTimer m_reconnect;
 };

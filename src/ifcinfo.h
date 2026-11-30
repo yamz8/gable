@@ -75,6 +75,11 @@ public:
     // By class alone; loadBearing is 1 or 0 from the element's common
     // property set, or -1 when it doesn't say.
     static int disciplinesOfClass(const QString &ifcClass, int loadBearing = -1);
+    // Openings, spaces, and spatial zones are volumes. The viewer leaves them
+    // out, and the element listing does the same.
+    static bool excludedFromViewer(const QString &ifcClass);
+    // The project's length unit symbol ("mm", "m", "ft"), for elevations.
+    QString lengthUnit() const { return m_units.symbols.value(QStringLiteral("LENGTHUNIT")); }
     // The element's Pset_*Common LoadBearing, its type's if it has none: 1,
     // 0, or -1 when neither says.
     int loadBearing(qint64 id) const;
@@ -101,6 +106,8 @@ private:
     // A quantity's value with its unit, or empty when it has no number.
     QString quantityText(qint64 quantity) const;
     qint64 storeyOf(qint64 id) const;
+    // HasPropertySets on the entity, plus sets attached by IfcRelDefinesByProperties.
+    QVector<qint64> definitionsOf(qint64 id) const;
     QVector<Section> propertySets(qint64 definition) const;
 
     Step::File m_file;

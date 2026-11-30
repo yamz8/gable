@@ -34,6 +34,8 @@ public:
     int total() const { return int(m_items.size()); }
     // The row showing an element, or -1 when the filter hides it.
     Q_INVOKABLE int rowOf(int element) const;
+    // The element at a filtered row, or -1. The view's delegates may not exist yet.
+    Q_INVOKABLE int elementAt(int row) const;
 
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;

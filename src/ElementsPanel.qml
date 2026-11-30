@@ -15,6 +15,8 @@ Rectangle {
         search.selectAll()
     }
 
+    readonly property bool searchFocused: search.activeFocus
+
     Material.theme: Material.Dark
     Material.accent: theme.accent
     Material.roundedScale: theme.radius
@@ -80,7 +82,7 @@ Rectangle {
             }
             Keys.onReturnPressed: {
                 if (list.count > 0) {
-                    backend.select(list.itemAtIndex(0) ? list.itemAtIndex(0).element : -1)
+                    backend.select(backend.elements.elementAt(0))
                     panel.frameRequested()
                 }
             }

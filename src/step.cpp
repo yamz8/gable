@@ -310,6 +310,15 @@ bool File::parse(QByteArray data, QString *error) {
                 p = skipString(p, end);
                 continue;
             }
+            // A ')' inside a comment is not the end of the entity. STEP allows
+            // comments between any two tokens.
+            if (*p == '/' && p + 1 < end && p[1] == '*') {
+                p += 2;
+                while (p + 1 < end && !(p[0] == '*' && p[1] == '/'))
+                    ++p;
+                p = p + 1 < end ? p + 2 : end;
+                continue;
+            }
             if (*p == '(')
                 ++depth;
             else if (*p == ')')
@@ -323,8 +332,11 @@ bool File::parse(QByteArray data, QString *error) {
         ++p;
 
         // IfcRoot instances open with their GlobalId, a 22-character string.
-        if (record.length > 24 && argsStart[0] == '\'' && argsStart[23] == '\'')
-            m_byGlobalId.insert(QString::fromLatin1(argsStart + 1, 22), id);
+        // Exporters may leave a space, a newline, or a comment after '('.
+        const char *argsEnd = argsStart + record.length;
+        const char *globalId = skip(argsStart, argsEnd);
+        if (globalId + 23 < argsEnd && globalId[0] == '\'' && globalId[23] == '\'')
+            m_byGlobalId.insert(QString::fromLatin1(globalId + 1, 22), id);
         m_byType[record.type].append(id);
         m_records.insert(id, record);
     }
